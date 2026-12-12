@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>学生选课管理系统</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef2f8;color:#14223c;font:16px/1.5 system-ui}
+main{width:min(1050px,100% - 32px);margin:42px auto}h1{margin:0 0 14px;font-size:clamp(26px,6vw,40px)}
+nav,.actions{display:flex;flex-wrap:wrap;gap:8px}button,input,select,textarea{font:inherit;padding:8px 10px;border:1px solid #aebbd0;border-radius:7px;background:white;color:inherit}
+button{cursor:pointer}button:disabled{opacity:.6;cursor:default}button[aria-current=true],button.primary{background:#234b9b;color:white;border-color:#234b9b}
+section{margin:16px 0;background:white;border:1px solid #d9e0ec;border-radius:12px;padding:20px}
+section h2{margin:0 0 12px;font-size:20px}form{display:flex;flex-wrap:wrap;align-items:end;gap:12px}
+label{display:grid;gap:4px}textarea{min-width:min(460px,70vw)}.table{overflow:auto}table{width:100%;border-collapse:collapse}
+th,td{padding:8px;text-align:left;border-bottom:1px solid #d9e0ec;white-space:pre-wrap;overflow-wrap:anywhere}
+.error{color:#a02727}p[role=status]{min-height:24px}
+</style>
+<main id="app">
+  <h1>学生选课管理系统</h1>
+  <nav aria-label="业务模块">
+    <button v-for="(m,id) in modules" :key="id" :aria-current="active===id" :disabled="busy" @click="switchTo(id)">{{m.label}}</button>
+  </nav>
+  <p role="status" :class="{error:failed}">{{message}}</p>
+  <section>
+    <h2>{{editing ? '编辑' : module.action}} · {{module.label}}</h2>
+    <form @submit.prevent="save">
+      <label v-for="field in module.fields" :key="field.key">{{field.label}}
+        <select v-if="field.ref" v-model="draft[field.key]" required>
+          <option disabled value="">请选择</option>
+          <option v-for="row in data[field.ref]" :value="row.id" :key="row.id">{{row.code}} · {{row.name}}</option>
+        </select>
+        <textarea v-else-if="field.key==='content'" v-model.trim="draft[field.key]" required maxlength="2000"></textarea>
+        <input v-else v-model.trim="draft[field.key]" :type="field.key==='capacity'?'number':'text'" min="1" :maxlength="field.key==='code'?40:100" :placeholder="field.key==='schedule'?'例如 周一第1节':''" required>
+      </label>
+      <button class="primary" :disabled="busy">{{editing ? '保存' : module.action}}</button>
+      <button v-if="editing" type="button" :disabled="busy" @click="reset">取消编辑</button>
+    </form>
+  </section>
+  <section>
+    <h2>{{module.label}}列表</h2>
+    <label>筛选当前列表 <input v-model.trim="filter" type="search"></label>
+    <p v-if="!visible.length">暂无匹配记录</p>
+    <div v-else class="table"><table>
+      <thead><tr><th v-for="field in module.fields">{{field.label}}</th><th>操作</th></tr></thead>
+      <tbody><tr v-for="row in visible" :key="row.id">
+        <td v-for="field in module.fields" :key="field.key">{{display(row,field)}}</td>
+        <td><div class="actions">
+          <button v-if="active!=='enrollments'" :disabled="busy" @click="edit(row)">编辑</button>
+          <button :disabled="busy" @click="remove(row)">{{active==='enrollments'?'退选':'删除'}}</button>
+        </div></td>
+      </tr></tbody>
+    </table></div>
+  </section>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const code = label => ({key:'code',label});
+const name = {key:'name',label:'名称'};
+const ref = (key,label,target) => ({key,label,ref:target});
+const college = ref('college_id','学院','colleges');
+const modules = {
+  colleges:{label:'学院信息',action:'添加',fields:[code('学院编号'),name]},
+  majors:{label:'专业信息',action:'添加',fields:[code('专业编号'),name,college]},
+  teachers:{label:'教师信息',action:'添加',fields:[code('工号'),{...name,label:'姓名'},college]},
+  students:{label:'学生信息',action:'添加',fields:[code('学号'),{...name,label:'姓名'},ref('major_id','专业','majors')]},
+  courses:{label:'课程信息',action:'添加',fields:[code('课程编号'),name,ref('teacher_id','教师','teachers'),{key:'capacity',label:'容量'},{key:'schedule',label:'时段'}]},
+  enrollments:{label:'选课信息',action:'选课',fields:[ref('student_id','学生','students'),ref('course_id','课程','courses')]},
+  notices:{label:'系统公告',action:'发布',fields:[{key:'title',label:'标题'},{key:'content',label:'正文'}]},
+};
+
+Vue.createApp({
+  data:()=>({modules,active:'colleges',data:Object.fromEntries(Object.keys(modules).map(key=>[key,[]])),draft:{},editing:null,filter:'',busy:false,message:'',failed:false}),
+  computed:{
+    module(){return this.modules[this.active];},
+    visible(){return this.data[this.active].filter(row=>this.module.fields.some(field=>String(this.display(row,field)).toLowerCase().includes(this.filter.toLowerCase())));}
+  },
+  mounted(){this.reset();this.perform(()=>this.load());},
+  methods:{
+    async api(path, method='GET', payload){
+      const response=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(!response.ok){
+        const issue=await response.json().catch(()=>({}));
+        throw Error(issue.error || '请求失败（HTTP '+response.status+'）');
+      }
+      return method==='GET'?response.json():undefined;
+    },
+    async perform(action){
+      if(this.busy)return;
+      this.busy=true;this.message='';this.failed=false;
+      try{await action();}catch(error){this.message=error.message;this.failed=true;}finally{this.busy=false;}
+    },
+    async load(){
+      const keys=Object.keys(modules);
+      const rows=await Promise.all(keys.map(key=>this.api(key)));
+      keys.forEach((key,index)=>{this.data[key]=rows[index];});
+    },
+    reset(){this.editing=null;this.draft=Object.fromEntries(this.module.fields.map(field=>[field.key,'']));},
+    switchTo(id){this.active=id;this.filter='';this.message='';this.reset();},
+    edit(row){this.editing=row.id;this.draft=Object.fromEntries(this.module.fields.map(field=>[field.key,row[field.key]]));},
+    display(row,field){
+      if(!field.ref)return row[field.key];
+      const related=this.data[field.ref].find(item=>item.id===row[field.key]);
+      return related?related.code+' · '+related.name:row[field.key];
+    },
+    save(){return this.perform(async()=>{
+      await this.api(this.active+(this.editing?'/'+this.editing:''),this.editing?'PUT':'POST',this.draft);
+      this.reset();await this.load();this.message='已保存';
+    });},
+    remove(row){
+      if(!confirm(this.active==='enrollments'?'确认退选？':'确认删除这条记录？'))return;
+      return this.perform(async()=>{
+        await this.api(this.active+'/'+row.id,'DELETE');this.reset();await this.load();
+        this.message=this.active==='enrollments'?'已退选':'已删除';
+      });
+    }
+  }
+}).mount('#app');
+</script>
+</html>
